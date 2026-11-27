@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import worker, {
   normalizeTickerList,
   parseYahooQuotePayload,
+  parseYahooSearchResults,
 } from "../cloudflare/worker.js";
+import { INSTITUTIONAL_ASSET_DIRECTORY } from "../src/app/services/asset-lookup.service.ts";
 import {
   calculateMaxAllowedPositions,
   calculateTargetSlotAllocation,
@@ -183,3 +185,40 @@ test("Cloudflare Worker /api/quotes and /listings reuse Yahoo Finance and CoinMa
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Ticker & Company Search Directory includes IOT (Samsara), MSFT, PLTR, TSLA, ASML, EBAY, SOL and Worker parses Yahoo search results", () => {
+  const iot = INSTITUTIONAL_ASSET_DIRECTORY.find((a) => a.ticker === "IOT");
+  assert.ok(iot, "IOT (Samsara Inc.) should exist in Institutional Asset Directory");
+  assert.equal(iot.name, "Samsara Inc.");
+  const iotEval = evaluateFlipScorecard(iot.assetClass, iot.flip);
+  assert.equal(iotEval.allGreen, true, "IOT passes all 4 F-L-I-P gates as #1 Connected Operations Cloud");
+
+  const ebay = INSTITUTIONAL_ASSET_DIRECTORY.find((a) => a.ticker === "EBAY");
+  assert.ok(ebay);
+  const ebayEval = evaluateFlipScorecard(ebay.assetClass, ebay.flip);
+  assert.equal(ebayEval.allGreen, false);
+  assert.equal(ebayEval.isCompetitor10xLarger, true, "eBay triggers 10x+ competitor warning against Amazon");
+
+  const parsedSearch = parseYahooSearchResults({
+    quotes: [
+      {
+        symbol: "IOT",
+        longname: "Samsara Inc.",
+        quoteType: "EQUITY",
+        industry: "Software - Infrastructure",
+      },
+      {
+        symbol: "SOL-USD",
+        shortname: "Solana USD",
+        quoteType: "CRYPTOCURRENCY",
+      },
+    ],
+  });
+  assert.equal(parsedSearch.length, 2);
+  assert.equal(parsedSearch[0].ticker, "IOT");
+  assert.equal(parsedSearch[0].name, "Samsara Inc.");
+  assert.equal(parsedSearch[0].assetClass, "STOCK");
+  assert.equal(parsedSearch[1].ticker, "SOL");
+  assert.equal(parsedSearch[1].assetClass, "CRYPTO");
+});
+

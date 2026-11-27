@@ -8,6 +8,12 @@ import {
   CompetitorPeer,
   InfrastructureCategory,
 } from '../models/investor.models';
+import {
+  AssetLookupProfile,
+  AssetLookupService,
+  INSTITUTIONAL_ASSET_DIRECTORY,
+  SearchSuggestionItem,
+} from '../services/asset-lookup.service';
 import { evaluateFlipScorecard } from '../services/investor-engine';
 import { PortfolioStoreService } from '../services/portfolio-store.service';
 import { BattleComparisonComponent } from './battle-comparison.component';
@@ -146,6 +152,99 @@ import { BattleComparisonComponent } from './battle-comparison.component';
             }
           </div>
 
+          <!-- Smart Ticker / Company Name Search & Auto-Fill Bar -->
+          <div class="mt-4 rounded-xl border border-cyan-500/30 bg-slate-950/90 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div class="flex items-center gap-2">
+                <lucide-icon name="sparkles" class="h-4 w-4 text-cyan-400"></lucide-icon>
+                <span class="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                  Instant Ticker or Company Name Search &amp; Auto-Fill
+                </span>
+                @if (autoFillSourceLabel()) {
+                  <span class="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                    Auto-Filled: {{ autoFillSourceLabel() }}
+                  </span>
+                }
+              </div>
+
+              <!-- Quick 1-Click Directory Chips (including IOT Samsara!) -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[10px] font-semibold uppercase text-slate-400 mr-1">Quick Fill:</span>
+                @for (quick of quickPresetTickers; track quick.ticker) {
+                  <button
+                    type="button"
+                    (click)="selectAndAutoFillTicker(quick.ticker)"
+                    class="rounded-md border border-slate-800 bg-slate-900 hover:border-cyan-400 hover:text-cyan-200 px-2 py-0.5 text-[11px] font-bold text-slate-300 transition"
+                    [title]="'Auto-fill ' + quick.name + ' (' + quick.ticker + ') F-L-I-P Scorecard'"
+                  >
+                    {{ quick.ticker }}
+                  </button>
+                }
+              </div>
+            </div>
+
+            <div class="relative flex flex-wrap items-center gap-2">
+              <div class="relative flex-1 min-w-[260px]">
+                <input
+                  type="text"
+                  [ngModel]="searchQuery()"
+                  (ngModelChange)="onSearchQueryChange($event)"
+                  (keydown.enter)="triggerLookupFromQuery()"
+                  placeholder="Search by ticker or company name (e.g. IOT, Samsara, MSFT, Palantir, TSLA, ASML, SOL, eBay)..."
+                  class="w-full rounded-xl border border-slate-700 bg-slate-900 pl-3.5 pr-4 py-2 text-xs font-semibold text-white placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="button"
+                [disabled]="isLookingUp()"
+                (click)="triggerLookupFromQuery()"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 px-4 py-2 text-xs font-bold text-white shadow transition"
+              >
+                <lucide-icon name="search" class="h-3.5 w-3.5"></lucide-icon>
+                <span>{{ isLookingUp() ? 'Fetching...' : 'Search & Auto-Fill Fields' }}</span>
+              </button>
+            </div>
+
+            <!-- Typeahead Suggestions Dropdown -->
+            @if (searchSuggestions().length > 0 && searchQuery().trim().length > 0) {
+              <div class="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3 border-t border-slate-800/80 pt-2.5">
+                @for (item of searchSuggestions(); track item.ticker) {
+                  <button
+                    type="button"
+                    (click)="selectAndAutoFillTicker(item.ticker, item)"
+                    class="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/90 hover:border-cyan-400/60 hover:bg-slate-800/90 px-3 py-2 text-left text-xs transition"
+                  >
+                    <div class="min-w-0 pr-2">
+                      <div class="flex items-center gap-1.5">
+                        <span class="font-mono font-black text-white">{{ item.ticker }}</span>
+                        <span class="truncate font-semibold text-slate-200">{{ item.name }}</span>
+                      </div>
+                      <div class="truncate text-[10px] text-slate-400">{{ item.sectorTag }}</div>
+                    </div>
+                    <div class="shrink-0 text-right">
+                      <span
+                        class="rounded px-1.5 py-0.5 text-[9px] font-bold"
+                        [ngClass]="
+                          item.isDirectoryPreset
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                        "
+                      >
+                        {{ item.isDirectoryPreset ? 'FULL F-L-I-P' : 'LIVE QUOTE' }}
+                      </span>
+                      @if (item.currentPrice) {
+                        <div class="mt-0.5 font-mono text-[10px] text-slate-300">
+                          \${{ item.currentPrice.toLocaleString() }}
+                        </div>
+                      }
+                    </div>
+                  </button>
+                }
+              </div>
+            }
+          </div>
+
           @if (editingCandidate(); as draft) {
             <!-- Basic Identity Row -->
             <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
@@ -172,13 +271,26 @@ import { BattleComparisonComponent } from './battle-comparison.component';
               </div>
 
               <div>
-                <label class="block text-xs font-semibold text-slate-400 mb-1">Ticker / Symbol</label>
-                <input
-                  type="text"
-                  [(ngModel)]="draft.ticker"
-                  placeholder="e.g. GOOGL, BTC"
-                  class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold uppercase text-white focus:border-emerald-500 focus:outline-none"
-                />
+                <label class="block text-xs font-semibold text-slate-400 mb-1">
+                  Ticker / Symbol <span class="text-cyan-400">(Auto-fills on match)</span>
+                </label>
+                <div class="flex gap-1.5">
+                  <input
+                    type="text"
+                    [ngModel]="draft.ticker"
+                    (ngModelChange)="onTickerInputChange($event)"
+                    placeholder="e.g. IOT, MSFT, BTC"
+                    class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold uppercase text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    (click)="selectAndAutoFillTicker(draft.ticker)"
+                    title="Auto-fill fields for this ticker"
+                    class="rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 px-2.5 text-xs font-bold text-cyan-300 transition shrink-0"
+                  >
+                    Fill
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -186,7 +298,7 @@ import { BattleComparisonComponent } from './battle-comparison.component';
                 <input
                   type="text"
                   [(ngModel)]="draft.name"
-                  placeholder="e.g. Alphabet Inc."
+                  placeholder="e.g. Samsara Inc."
                   class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
                 />
               </div>
@@ -206,7 +318,7 @@ import { BattleComparisonComponent } from './battle-comparison.component';
                 <input
                   type="text"
                   [(ngModel)]="draft.sectorTag"
-                  placeholder="e.g. AI Compute & Cloud"
+                  placeholder="e.g. Connected Operations Cloud"
                   class="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
                 />
               </div>
@@ -702,11 +814,20 @@ import { BattleComparisonComponent } from './battle-comparison.component';
 })
 export class FlipScreenerComponent {
   readonly store = inject(PortfolioStoreService);
+  readonly lookup = inject(AssetLookupService);
 
   readonly assetFilter = signal<'ALL' | 'STOCK' | 'CRYPTO'>('ALL');
   readonly editingCandidate = signal<CandidateAsset | null>(null);
   readonly isNewCandidate = signal<boolean>(false);
   readonly feedbackMessage = signal<string>('');
+
+  // Search & Auto-Fill Signals
+  readonly searchQuery = signal<string>('');
+  readonly searchSuggestions = signal<SearchSuggestionItem[]>([]);
+  readonly isLookingUp = signal<boolean>(false);
+  readonly autoFillSourceLabel = signal<string>('');
+
+  readonly quickPresetTickers = INSTITUTIONAL_ASSET_DIRECTORY.slice(0, 10);
 
   readonly infrastructureCategories: InfrastructureCategory[] = [
     'AI & Compute Infrastructure',
@@ -734,6 +855,112 @@ export class FlipScreenerComponent {
     return evaluateFlipScorecard(draft.assetClass, draft.flip);
   });
 
+  private existingAsProfiles(): AssetLookupProfile[] {
+    return this.store.candidates().map((c) => ({
+      ticker: c.ticker,
+      name: c.name,
+      assetClass: c.assetClass,
+      currentPrice: c.currentPrice,
+      sectorTag: c.sectorTag,
+      flip: structuredClone(c.flip),
+      intrinsicValueEstimate: c.tvod.intrinsicValueEstimate,
+      sourceLabel: 'Existing Watchlist Scorecard',
+    }));
+  }
+
+  onSearchQueryChange(query: string): void {
+    this.searchQuery.set(query);
+    const localMatches = this.lookup.searchLocalDirectory(query, this.existingAsProfiles());
+    this.searchSuggestions.set(localMatches);
+
+    // If user typed 2+ chars and few local matches exist, also query live remote search
+    if (query.trim().length >= 2 && localMatches.length < 3) {
+      this.lookup.searchRemoteAssets(query).then((remote) => {
+        if (this.searchQuery() !== query) return;
+        const merged = [...localMatches];
+        for (const r of remote) {
+          if (!merged.some((m) => m.ticker === r.ticker)) {
+            merged.push(r);
+          }
+        }
+        this.searchSuggestions.set(merged.slice(0, 9));
+      });
+    }
+  }
+
+  onTickerInputChange(newTicker: string): void {
+    const draft = this.editingCandidate();
+    if (!draft) return;
+    draft.ticker = newTicker;
+    this.editingCandidate.set({ ...draft });
+
+    // If the typed ticker matches an exact preset in our directory (like IOT, MSFT, PLTR, TSLA, SOL)
+    // and company name is still empty, auto-fill immediately!
+    const clean = (newTicker || '').trim().toUpperCase();
+    if (clean.length >= 2 && !draft.name.trim()) {
+      const exactPreset = INSTITUTIONAL_ASSET_DIRECTORY.find((p) => p.ticker === clean);
+      if (exactPreset) {
+        this.applyProfileToDraft(exactPreset);
+      }
+    }
+  }
+
+  async triggerLookupFromQuery(): Promise<void> {
+    const q = this.searchQuery().trim() || this.editingCandidate()?.ticker?.trim() || '';
+    if (!q) return;
+    await this.selectAndAutoFillTicker(q);
+  }
+
+  async selectAndAutoFillTicker(
+    tickerOrQuery: string,
+    suggestion?: SearchSuggestionItem
+  ): Promise<void> {
+    this.isLookingUp.set(true);
+    try {
+      const profile = await this.lookup.resolveFullAssetProfile(
+        suggestion ? suggestion.ticker : tickerOrQuery,
+        this.existingAsProfiles()
+      );
+      if (profile) {
+        if (suggestion && !suggestion.isDirectoryPreset && suggestion.name) {
+          profile.name = suggestion.name;
+          profile.assetClass = suggestion.assetClass;
+          profile.sectorTag = suggestion.sectorTag;
+        }
+        this.applyProfileToDraft(profile);
+        this.searchSuggestions.set([]);
+        this.searchQuery.set(`${profile.ticker} — ${profile.name}`);
+      }
+    } finally {
+      this.isLookingUp.set(false);
+    }
+  }
+
+  private applyProfileToDraft(profile: AssetLookupProfile): void {
+    const currentDraft = this.editingCandidate();
+    if (!currentDraft) return;
+
+    const clonedFlip = structuredClone(profile.flip);
+    while (clonedFlip.competitors.length < 3) {
+      clonedFlip.competitors.push({ name: '', ticker: '', marketCapBillions: 0 });
+    }
+
+    this.autoFillSourceLabel.set(profile.sourceLabel);
+    this.editingCandidate.set({
+      ...currentDraft,
+      ticker: profile.ticker,
+      name: profile.name,
+      assetClass: profile.assetClass,
+      currentPrice: profile.currentPrice,
+      sectorTag: profile.sectorTag,
+      flip: clonedFlip,
+      tvod: {
+        ...currentDraft.tvod,
+        intrinsicValueEstimate: profile.intrinsicValueEstimate || profile.currentPrice,
+      },
+    });
+  }
+
   openNewCandidateForm(): void {
     const blankCompetitors: CompetitorPeer[] = [
       { name: 'Competitor 1', ticker: 'PEER1', marketCapBillions: 150 },
@@ -741,6 +968,9 @@ export class FlipScreenerComponent {
       { name: 'Competitor 3', ticker: 'PEER3', marketCapBillions: 40 },
     ];
     this.isNewCandidate.set(true);
+    this.searchQuery.set('');
+    this.searchSuggestions.set([]);
+    this.autoFillSourceLabel.set('');
     this.editingCandidate.set({
       id: `cand-${Date.now()}`,
       ticker: '',
@@ -792,6 +1022,9 @@ export class FlipScreenerComponent {
       cloned.flip.competitors.push({ name: '', ticker: '', marketCapBillions: 0 });
     }
     this.isNewCandidate.set(false);
+    this.searchQuery.set('');
+    this.searchSuggestions.set([]);
+    this.autoFillSourceLabel.set('');
     this.editingCandidate.set(cloned);
   }
 
@@ -814,7 +1047,7 @@ export class FlipScreenerComponent {
     draft.ticker = draft.ticker.trim().toUpperCase();
     draft.name = draft.name.trim() || draft.ticker;
     this.store.addOrUpdateCandidate(draft);
-    this.feedbackMessage.set(`Saved F-L-I-P scorecard for ${draft.ticker}.`);
+    this.feedbackMessage.set(`Saved F-L-I-P scorecard for ${draft.ticker} (${draft.name}).`);
     this.editingCandidate.set(null);
   }
 

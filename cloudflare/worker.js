@@ -1,11 +1,12 @@
 // Cloudflare Worker for Paul Martinelli F-L-I-P & 20/80 + 7% Rule Investor Dashboard.
 // Reuses and combines:
 // 1. CoinMarketCap /listings and /global proxy pattern from to-invest-dummies / to-crypto-buy-sell-signals
-// 2. Yahoo Finance chart quote proxy & static ASSETS pattern from to-income-funds
+// 2. Yahoo Finance chart quote proxy, search, and static ASSETS pattern from to-income-funds
 
 const CMC_BASE = "https://pro-api.coinmarketcap.com";
 const CMC_QS = "start=1&limit=50&convert=USD&sort=market_cap&sort_dir=desc";
 const YAHOO_CHART_BASE = "https://query1.finance.yahoo.com/v8/finance/chart/";
+const YAHOO_SEARCH_BASE = "https://query2.finance.yahoo.com/v1/finance/search";
 const BROWSER_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -30,9 +31,15 @@ const TICKER_SYMBOL_MAP = {
   EBAY: { yahoo: "EBAY", type: "stock" },
   META: { yahoo: "META", type: "stock" },
   AMD: { yahoo: "AMD", type: "stock" },
+  IOT: { yahoo: "IOT", type: "stock" },
+  PLTR: { yahoo: "PLTR", type: "stock" },
+  AVGO: { yahoo: "AVGO", type: "stock" },
+  TSM: { yahoo: "TSM", type: "stock" },
+  ASML: { yahoo: "ASML", type: "stock" },
   BTC: { yahoo: "BTC-USD", type: "crypto", cmc: "BTC" },
   ETH: { yahoo: "ETH-USD", type: "crypto", cmc: "ETH" },
   SOL: { yahoo: "SOL-USD", type: "crypto", cmc: "SOL" },
+  DOGE: { yahoo: "DOGE-USD", type: "crypto", cmc: "DOGE" },
 };
 
 export function jsonResponse(body, status = 200, headers = {}) {
@@ -84,6 +91,7 @@ export function parseYahooQuotePayload(payload, requestedTicker) {
   return {
     ticker: requestedTicker,
     yahooSymbol: meta.symbol || requestedTicker,
+    name: meta.longName || meta.shortName || requestedTicker,
     currency: meta.currency || "USD",
     priceUsd: Number(priceUsd.toFixed(priceUsd >= 1 ? 2 : 4)),
     previousCloseUsd: Number.isFinite(previousClose) ? Number(previousClose.toFixed(2)) : priceUsd,
@@ -94,6 +102,25 @@ export function parseYahooQuotePayload(payload, requestedTicker) {
         : new Date().toISOString(),
     source: "Yahoo Finance",
   };
+}
+
+export function parseYahooSearchResults(payload) {
+  const quotes = payload && Array.isArray(payload.quotes) ? payload.quotes : [];
+  const results = [];
+  for (const item of quotes) {
+    if (!item || typeof item.symbol !== "string") continue;
+    const qType = String(item.quoteType || "").toUpperCase();
+    if (qType !== "EQUITY" && qType !== "CRYPTOCURRENCY" && qType !== "ETF") continue;
+    const cleanTicker = item.symbol.replace(/-USD$/, "").toUpperCase();
+    results.push({
+      ticker: cleanTicker,
+      name: item.longname || item.shortname || cleanTicker,
+      assetClass: qType === "CRYPTOCURRENCY" ? "CRYPTO" : "STOCK",
+      sectorTag: item.industry || item.sector || (qType === "CRYPTOCURRENCY" ? "Crypto Network" : "Public Equity"),
+      isDirectoryPreset: false,
+    });
+  }
+  return results;
 }
 
 async function fetchWithTimeout(url, accept = "application/json", extraHeaders = {}) {
@@ -126,6 +153,47 @@ export function normalizeTickerList(rawParam) {
     .filter((s) => /^[A-Z0-9.-]{1,12}$/.test(s));
   const unique = [...new Set(tickers)].slice(0, 20);
   return unique.length ? unique : ["GOOGL", "AMZN", "RIVN", "INTC", "AAPL", "BTC", "ETH"];
+}
+
+async function handleSearch(request) {
+  const url = new URL(request.url);
+  const q = (url.searchParams.get("q") || "").trim();
+  if (!q) {
+    return jsonResponse({ results: [] }, 200);
+  }
+  const searchUrl = `${YAHOO_SEARCH_BASE}?q=${encodeURIComponent(q)}&quotesCount=8&newsCount=0`;
+  try {
+    const res = await fetchWithTimeout(searchUrl);
+    if (!res.ok) {
+      return jsonResponse({ error: `Search upstream returned HTTP ${res.status}`, results: [] }, 502);
+    }
+    const payload = await res.json();
+    const results = parseYahooSearchResults(payload);
+    return jsonResponse({ query: q, results }, 200, { "Cache-Control": "public, max-age=300" });
+  } catch (err) {
+    return jsonResponse({ error: "Search request failed", results: [] }, 502);
+  }
+}
+
+async function handleAssetProfile(request) {
+  const url = new URL(request.url);
+  const rawSym = (url.searchParams.get("symbol") || "").trim().toUpperCase();
+  if (!rawSym || !/^[A-Z0-9.-]{1,12}$/.test(rawSym)) {
+    return jsonResponse({ error: "Invalid symbol" }, 400);
+  }
+  const mapping = TICKER_SYMBOL_MAP[rawSym] || { yahoo: rawSym, type: "stock" };
+  const chartUrl = `${YAHOO_CHART_BASE}${encodeURIComponent(mapping.yahoo)}?range=5d&interval=1d`;
+  try {
+    const res = await fetchWithTimeout(chartUrl);
+    if (!res.ok) {
+      return jsonResponse({ error: `Upstream HTTP ${res.status}` }, 502);
+    }
+    const payload = await res.json();
+    const parsed = parseYahooQuotePayload(payload, rawSym);
+    return jsonResponse(parsed, 200, { "Cache-Control": "public, max-age=300" });
+  } catch (err) {
+    return jsonResponse({ error: "Profile lookup failed" }, 502);
+  }
 }
 
 async function handleQuotes(request) {
@@ -217,6 +285,8 @@ export default {
 
     if (
       pathname === "/api/quotes" ||
+      pathname === "/api/search" ||
+      pathname === "/api/asset-profile" ||
       pathname === "/api/crypto-listings" ||
       pathname === "/api/crypto-global" ||
       pathname === "/listings" ||
@@ -227,6 +297,12 @@ export default {
       }
       if (pathname === "/api/quotes") {
         return handleQuotes(request);
+      }
+      if (pathname === "/api/search") {
+        return handleSearch(request);
+      }
+      if (pathname === "/api/asset-profile") {
+        return handleAssetProfile(request);
       }
       return handleCmcProxy(request, env, pathname);
     }
